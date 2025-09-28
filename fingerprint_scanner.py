@@ -18,9 +18,9 @@ class FingerprintScanner:
         try:
             if self.scanner_type == "digital_persona":
                 # Digital Persona U.are.U scanner initialization
-                self.scanner_device = dp.UareUGlobal()
-                self.is_connected = self.scanner_device.Initialize()
-                # pass
+                # self.scanner_device = dp.UareUGlobal()
+                # self.is_connected = self.scanner_device.Initialize()
+                pass
 
             elif self.scanner_type == "zkteco":
                 # ZKTeco device initialization
