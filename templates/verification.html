@@ -1,4 +1,4 @@
-<!-- templates/verification.html -->
+<!-- templates/verification.html - Voice Biometric Version -->
 {% extends "base.html" %}
 
 {% block content %}
@@ -10,8 +10,8 @@
                 <div class="card-body py-4">
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
-                            <h1 class="display-5 fw-bold mb-0">Live Verification Center</h1>
-                            <p class="lead mb-0">NEXUS-7 Biometric Authentication System</p>
+                            <h1 class="display-5 fw-bold mb-0">🎤 Live Voice Verification Center</h1>
+                            <p class="lead mb-0">NEXUS-7 Voice Biometric Authentication</p>
                         </div>
                         <div class="text-end">
                             <div class="badge bg-light text-dark fs-6" id="sessionStatus">No Active Session</div>
@@ -35,18 +35,15 @@
                     <select class="form-select mb-3" id="examSelect">
                         <option value="">Select Active Exam</option>
                         {% for exam in active_exams %}
-                        <option value="{{ exam.id }}" 
+                        <option value="{{ exam.id }}"
                                 data-title="{{ exam.exam_title }}"
                                 data-code="{{ exam.exam_code }}"
-                                data-venue="{{ exam.venue }}"
-                                data-date="{{ exam.exam_date }}"
-                                data-time="{{ exam.start_time }}">
-                            {{ exam.exam_code }} - {{ exam.exam_title }} 
-                            {% if exam.venue %}({{ exam.venue }}){% endif %}
+                                data-venue="{{ exam.venue }}">
+                            {{ exam.exam_code }} - {{ exam.exam_title }}
                         </option>
                         {% endfor %}
                     </select>
-                    
+
                     <div class="d-grid gap-2">
                         <button class="btn btn-success" onclick="startVerificationSession()" id="startBtn">
                             <i class="fas fa-play me-2"></i>Start Verification
@@ -90,9 +87,9 @@
                             </div>
                         </div>
                     </div>
-                    
+
                     <div class="progress mb-2" style="height: 8px;">
-                        <div class="progress-bar bg-success" role="progressbar" 
+                        <div class="progress-bar bg-success" role="progressbar"
                              style="width: 0%" id="successProgressBar"></div>
                     </div>
                     <small class="text-muted d-block text-center" id="totalAttempts">Total Attempts: 0</small>
@@ -106,27 +103,27 @@
                 </div>
                 <div class="card-body">
                     <div class="d-grid gap-2">
-                        <button class="btn btn-outline-primary btn-sm" onclick="refreshStats()" id="refreshBtn">
+                        <button class="btn btn-outline-primary btn-sm" onclick="refreshStats()">
                             <i class="fas fa-sync-alt me-2"></i>Refresh Stats
                         </button>
                         <button class="btn btn-outline-info btn-sm" onclick="showAttendanceReport()" id="reportBtn" disabled>
                             <i class="fas fa-file-alt me-2"></i>Attendance Report
                         </button>
-                        <button class="btn btn-outline-warning btn-sm" onclick="testScanner()">
-                            <i class="fas fa-fingerprint me-2"></i>Test Scanner
+                        <button class="btn btn-outline-warning btn-sm" onclick="testMicrophone()">
+                            <i class="fas fa-microphone me-2"></i>Test Microphone
                         </button>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- Verification Scanner -->
+        <!-- Voice Verification Scanner -->
         <div class="col-lg-8">
             <div class="card shadow h-100" style="background: linear-gradient(145deg, #1a1a2e, #16213e); color: white;">
                 <div class="card-header bg-transparent border-bottom border-info">
                     <div class="d-flex justify-content-between align-items-center">
                         <h5 class="mb-0 text-info">
-                            <i class="fas fa-fingerprint me-2"></i>Biometric Verification Scanner
+                            <i class="fas fa-microphone me-2"></i>Voice Biometric Verification
                         </h5>
                         <div class="scanner-status" id="scannerStatusIndicator">
                             <i class="fas fa-circle text-secondary me-1"></i>
@@ -135,27 +132,39 @@
                     </div>
                 </div>
                 <div class="card-body text-center">
-                    <!-- Scanner Display -->
+                    <!-- Display -->
                     <div class="scanner-display mb-4" id="verificationDisplay">
                         <div class="terminal-text" id="displayText">
                             > SELECT AN EXAM TO BEGIN VERIFICATION...
                         </div>
                     </div>
 
-                    <!-- Fingerprint Scanner Pad -->
+                    <!-- Voice Verification Pad -->
                     <div class="verification-pad-container">
-                        <div class="fingerprint-verification-pad" id="verificationScanner" onclick="scanForVerification()">
-                            <div class="scan-overlay" id="scanOverlay"></div>
-                            <i class="fas fa-fingerprint fa-5x" id="verificationIcon"></i>
-                            <div class="scan-animation" id="scanAnimation"></div>
+                        <div class="voice-verification-pad" id="verificationPad" onclick="verifyVoice()">
+                            <div class="voice-wave-verify" id="voiceWaveVerify">
+                                <div class="wave-bar"></div>
+                                <div class="wave-bar"></div>
+                                <div class="wave-bar"></div>
+                                <div class="wave-bar"></div>
+                                <div class="wave-bar"></div>
+                                <div class="wave-bar"></div>
+                                <div class="wave-bar"></div>
+                            </div>
+                            <i class="fas fa-microphone fa-5x" id="verificationIcon"></i>
+                            <div class="listening-indicator" id="listeningIndicator" style="display: none;">
+                                <i class="fas fa-circle text-danger pulse"></i>
+                                <span class="ms-2">LISTENING</span>
+                            </div>
                         </div>
                         <p class="mt-3 text-muted" id="scannerInstructions">Select an exam to begin verification</p>
+                        <div class="alert alert-info mt-2" style="font-size: 0.875rem; display: none;" id="speakPrompt">
+                            <strong>Say:</strong> "My name is [Your Name] and my registration number is [Number]"
+                        </div>
                     </div>
 
                     <!-- Verification Results -->
-                    <div id="verificationResult" class="mt-4" style="display: none;">
-                        <!-- Results will be displayed here -->
-                    </div>
+                    <div id="verificationResult" class="mt-4" style="display: none;"></div>
 
                     <!-- Recent Verifications -->
                     <div class="mt-4">
@@ -165,25 +174,6 @@
                         </div>
                     </div>
                 </div>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- Attendance Report Modal -->
-<div class="modal fade" id="attendanceReportModal" tabindex="-1">
-    <div class="modal-dialog modal-lg">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title">Attendance Report</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body" id="attendanceReportBody">
-                <!-- Report content will be loaded here -->
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                <button type="button" class="btn btn-primary" onclick="downloadReport()">Download PDF</button>
             </div>
         </div>
     </div>
@@ -209,8 +199,6 @@
     padding: 20px;
     font-family: 'Courier New', monospace;
     min-height: 80px;
-    position: relative;
-    overflow: hidden;
 }
 
 .terminal-text {
@@ -220,13 +208,14 @@
     text-align: left;
 }
 
-.fingerprint-verification-pad {
+.voice-verification-pad {
     width: 220px;
     height: 220px;
     background: radial-gradient(circle, #001122, #002244);
     border: 4px solid #6c757d;
     border-radius: 50%;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     margin: 20px auto;
@@ -236,73 +225,91 @@
     overflow: hidden;
 }
 
-.fingerprint-verification-pad:hover {
+.voice-verification-pad:hover {
     transform: scale(1.05);
 }
 
-.fingerprint-verification-pad.ready {
+.voice-verification-pad.ready {
     border-color: #17a2b8;
     box-shadow: 0 0 30px rgba(23, 162, 184, 0.4);
     animation: readyPulse 2s ease-in-out infinite;
 }
 
-.fingerprint-verification-pad.scanning {
-    border-color: #ffc107;
-    box-shadow: 0 0 40px rgba(255, 193, 7, 0.6);
-    animation: scanPulse 1s ease-in-out infinite;
+.voice-verification-pad.listening {
+    border-color: #dc3545;
+    box-shadow: 0 0 40px rgba(220, 53, 69, 0.6);
+    animation: listenPulse 1s ease-in-out infinite;
 }
 
-.fingerprint-verification-pad.success {
+.voice-verification-pad.success {
     border-color: #28a745;
     box-shadow: 0 0 40px rgba(40, 167, 69, 0.7);
 }
 
-.fingerprint-verification-pad.error {
+.voice-verification-pad.error {
     border-color: #dc3545;
     box-shadow: 0 0 40px rgba(220, 53, 69, 0.7);
 }
 
-.fingerprint-verification-pad.duplicate {
-    border-color: #fd7e14;
-    box-shadow: 0 0 40px rgba(253, 126, 20, 0.7);
-}
-
-.scan-overlay {
+.voice-wave-verify {
     position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: conic-gradient(from 0deg, transparent, rgba(23, 162, 184, 0.3), transparent);
+    display: flex;
+    gap: 4px;
+    align-items: flex-end;
+    height: 50px;
     opacity: 0;
-    transition: opacity 0.3s ease;
+    transition: opacity 0.3s;
 }
 
-.fingerprint-verification-pad.scanning .scan-overlay {
+.voice-verification-pad.listening .voice-wave-verify {
     opacity: 1;
-    animation: rotate 2s linear infinite;
 }
 
-.scan-animation {
+.wave-bar {
+    width: 6px;
+    height: 10px;
+    background: #dc3545;
+    border-radius: 3px;
+    animation: wave 0.6s ease-in-out infinite;
+}
+
+.wave-bar:nth-child(1) { animation-delay: 0s; }
+.wave-bar:nth-child(2) { animation-delay: 0.1s; }
+.wave-bar:nth-child(3) { animation-delay: 0.2s; }
+.wave-bar:nth-child(4) { animation-delay: 0.3s; }
+.wave-bar:nth-child(5) { animation-delay: 0.4s; }
+.wave-bar:nth-child(6) { animation-delay: 0.5s; }
+.wave-bar:nth-child(7) { animation-delay: 0.6s; }
+
+@keyframes wave {
+    0%, 100% { height: 10px; }
+    50% { height: 50px; }
+}
+
+@keyframes readyPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.7; }
+}
+
+@keyframes listenPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.05); }
+}
+
+.listening-indicator {
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 80%;
-    height: 80%;
-    border: 2px solid transparent;
-    border-radius: 50%;
-    opacity: 0;
-}
-
-.fingerprint-verification-pad.scanning .scan-animation {
-    opacity: 1;
-    border-color: rgba(255, 193, 7, 0.5);
-    animation: scanRing 1.5s ease-in-out infinite;
-}
-
-.scanner-status {
+    bottom: 20px;
     font-size: 0.875rem;
+    font-weight: bold;
+}
+
+.pulse {
+    animation: pulse-dot 1s infinite;
+}
+
+@keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
 }
 
 .verification-log {
@@ -316,7 +323,7 @@
 
 .verification-entry {
     display: flex;
-    justify-content: between;
+    justify-content: space-between;
     align-items: center;
     padding: 8px;
     margin-bottom: 8px;
@@ -326,37 +333,9 @@
     font-size: 0.875rem;
 }
 
-.verification-entry.success {
-    border-left-color: #28a745;
-}
-
-.verification-entry.failed {
-    border-left-color: #dc3545;
-}
-
-.verification-entry.duplicate {
-    border-left-color: #fd7e14;
-}
-
-@keyframes readyPulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.7; }
-}
-
-@keyframes scanPulse {
-    0%, 100% { transform: scale(1); }
-    50% { transform: scale(1.05); }
-}
-
-@keyframes rotate {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
-}
-
-@keyframes scanRing {
-    0% { transform: translate(-50%, -50%) scale(0.8); opacity: 1; }
-    100% { transform: translate(-50%, -50%) scale(1.2); opacity: 0; }
-}
+.verification-entry.success { border-left-color: #28a745; }
+.verification-entry.failed { border-left-color: #dc3545; }
+.verification-entry.duplicate { border-left-color: #fd7e14; }
 </style>
 {% endblock %}
 
@@ -364,31 +343,24 @@
 <script>
 let selectedExam = null;
 let verificationActive = false;
-let sessionStats = {
-    verified: 0, 
-    failed: 0, 
-    duplicates: 0, 
-    totalAttempts: 0
-};
-let currentSessionId = null;
+let isListening = false;
 let statsUpdateInterval = null;
 
 function showToast(message, type = 'info') {
     const toast = document.getElementById('statusToast');
     const toastMessage = document.getElementById('toastMessage');
     const toastBootstrap = new bootstrap.Toast(toast);
-    
+
     toast.className = `toast align-items-center border-0 text-bg-${type}`;
     toastMessage.textContent = message;
     toastBootstrap.show();
 }
 
-function updateScannerDisplay(message) {
-    const displayElement = document.getElementById('displayText');
-    displayElement.textContent = `> ${message}`;
+function updateDisplay(message) {
+    document.getElementById('displayText').textContent = `> ${message}`;
 }
 
-function updateScannerStatus(status, color = 'secondary') {
+function updateStatus(status, color = 'secondary') {
     const indicator = document.getElementById('scannerStatusIndicator');
     indicator.innerHTML = `<i class="fas fa-circle text-${color} me-1"></i><span class="small">${status}</span>`;
 }
@@ -396,24 +368,21 @@ function updateScannerStatus(status, color = 'secondary') {
 function startVerificationSession() {
     const examSelect = document.getElementById('examSelect');
     const examId = examSelect.value;
-    
+
     if (!examId) {
         showToast('Please select an exam first', 'warning');
         return;
     }
-    
+
     const selectedOption = examSelect.options[examSelect.selectedIndex];
     const examData = {
         id: examId,
         title: selectedOption.dataset.title,
-        code: selectedOption.dataset.code,
-        venue: selectedOption.dataset.venue
+        code: selectedOption.dataset.code
     };
-    
-    const startBtn = document.getElementById('startBtn');
-    startBtn.disabled = true;
-    startBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Starting...';
-    
+
+    document.getElementById('startBtn').disabled = true;
+
     fetch('/api/start-verification-session', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -424,52 +393,41 @@ function startVerificationSession() {
         if (data.success) {
             selectedExam = examData;
             verificationActive = true;
-            currentSessionId = data.session_id;
-            
-            // Update UI
+
             document.getElementById('sessionStatus').textContent = 'Active Session';
             document.getElementById('sessionStatus').className = 'badge bg-success fs-6';
-            
-            updateScannerDisplay(`VERIFICATION SESSION STARTED - ${data.exam_code}`);
-            updateScannerStatus('Ready', 'info');
-            
-            document.getElementById('scannerInstructions').textContent = 
-                'Place finger on scanner to verify attendance';
+
+            updateDisplay(`VERIFICATION SESSION STARTED - ${data.exam_code}`);
+            updateStatus('Ready', 'info');
+
+            document.getElementById('scannerInstructions').textContent = 'Click microphone and speak to verify';
+            document.getElementById('speakPrompt').style.display = 'block';
             document.getElementById('verificationIcon').style.color = '#17a2b8';
-            document.getElementById('verificationScanner').classList.add('ready');
-            
-            // Enable/disable buttons
+            document.getElementById('verificationPad').classList.add('ready');
+
             document.getElementById('endBtn').disabled = false;
             document.getElementById('reportBtn').disabled = false;
-            
+
             showToast(`Verification started for ${data.exam_code}`, 'success');
-            
-            // Start stats update interval
+
             statsUpdateInterval = setInterval(refreshStats, 5000);
-            
         } else {
-            showToast('Failed to start session: ' + (data.message || 'Unknown error'), 'danger');
+            showToast('Failed to start session', 'danger');
         }
     })
     .catch(error => {
         showToast('Error starting session: ' + error, 'danger');
     })
     .finally(() => {
-        startBtn.disabled = false;
-        startBtn.innerHTML = '<i class="fas fa-play me-2"></i>Start Verification';
+        document.getElementById('startBtn').disabled = false;
     });
 }
 
 function endVerificationSession() {
-    if (!verificationActive || !selectedExam) {
-        showToast('No active session to end', 'warning');
-        return;
-    }
-    
-    const endBtn = document.getElementById('endBtn');
-    endBtn.disabled = true;
-    endBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Ending...';
-    
+    if (!verificationActive) return;
+
+    document.getElementById('endBtn').disabled = true;
+
     fetch('/api/end-verification-session', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -478,68 +436,50 @@ function endVerificationSession() {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            // Reset UI
             verificationActive = false;
             selectedExam = null;
-            currentSessionId = null;
-            
+
             document.getElementById('sessionStatus').textContent = 'No Active Session';
             document.getElementById('sessionStatus').className = 'badge bg-light text-dark fs-6';
-            
-            updateScannerDisplay('SESSION ENDED - SELECT EXAM TO START NEW SESSION');
-            updateScannerStatus('Idle', 'secondary');
-            
-            document.getElementById('scannerInstructions').textContent = 
-                'Select an exam to begin verification';
-            document.getElementById('verificationIcon').style.color = '#6c757d';
-            document.getElementById('verificationScanner').classList.remove('ready');
-            
-            // Reset buttons
-            document.getElementById('startBtn').disabled = false;
-            document.getElementById('endBtn').disabled = true;
-            document.getElementById('reportBtn').disabled = true;
-            
-            // Clear stats interval
+
+            updateDisplay('SESSION ENDED');
+            updateStatus('Idle', 'secondary');
+
+            document.getElementById('verificationPad').classList.remove('ready');
+            document.getElementById('speakPrompt').style.display = 'none';
+
             if (statsUpdateInterval) {
                 clearInterval(statsUpdateInterval);
-                statsUpdateInterval = null;
             }
-            
-            showToast(`Session ended. ${data.session_summary.successful_verifications} students verified.`, 'info');
-        } else {
-            showToast('Failed to end session: ' + (data.message || 'Unknown error'), 'danger');
+
+            showToast(`Session ended. ${data.session_summary.successful_verifications} verified.`, 'info');
         }
     })
     .catch(error => {
         showToast('Error ending session: ' + error, 'danger');
-    })
-    .finally(() => {
-        endBtn.disabled = false;
-        endBtn.innerHTML = '<i class="fas fa-stop me-2"></i>End Session';
     });
 }
 
-function scanForVerification() {
-    if (!verificationActive || !selectedExam) {
-        showToast('Please start a verification session first', 'warning');
-        return;
-    }
-    
-    const scanner = document.getElementById('verificationScanner');
+function verifyVoice() {
+    if (!verificationActive || isListening) return;
+
+    const pad = document.getElementById('verificationPad');
     const icon = document.getElementById('verificationIcon');
+    const indicator = document.getElementById('listeningIndicator');
     const result = document.getElementById('verificationResult');
-    
-    // Start scanning animation
-    scanner.classList.remove('ready', 'success', 'error', 'duplicate');
-    scanner.classList.add('scanning');
-    icon.style.color = '#ffc107';
+
+    isListening = true;
+    pad.classList.remove('ready', 'success', 'error');
+    pad.classList.add('listening');
+    icon.style.color = '#dc3545';
+    indicator.style.display = 'block';
     result.style.display = 'none';
-    
-    updateScannerDisplay('CAPTURING BIOMETRIC DATA...');
-    updateScannerStatus('Scanning', 'warning');
-    
-    showToast('Scanning... Keep finger steady', 'info');
-    
+
+    updateDisplay('CAPTURING VOICE BIOMETRIC...');
+    updateStatus('Listening', 'warning');
+
+    showToast('Listening... Speak now!', 'info');
+
     fetch('/api/verify-fingerprint', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -547,360 +487,129 @@ function scanForVerification() {
     })
     .then(response => response.json())
     .then(data => {
-        scanner.classList.remove('scanning');
-        
+        isListening = false;
+        pad.classList.remove('listening');
+        indicator.style.display = 'none';
+
         if (data.success && data.status === 'verified') {
-            // Successful verification
-            scanner.classList.add('success');
+            pad.classList.add('success');
             icon.style.color = '#28a745';
-            
-            updateScannerDisplay(`STUDENT VERIFIED - WELCOME ${data.student.name.toUpperCase()}`);
-            updateScannerStatus('Verified', 'success');
-            
+
+            updateDisplay(`VERIFIED - WELCOME ${data.student.name.toUpperCase()}`);
+            updateStatus('Verified', 'success');
+
             result.innerHTML = `
                 <div class="alert alert-success">
                     <div class="d-flex align-items-center mb-2">
-                        <i class="fas fa-check-circle fa-2x me-3 text-success"></i>
+                        <i class="fas fa-check-circle fa-2x me-3"></i>
                         <div>
-                            <h5 class="mb-1">Verification Successful!</h5>
-                            <small class="text-muted">Confidence: ${data.confidence_score.toFixed(1)}%</small>
+                            <h5 class="mb-1">Voice Verified!</h5>
+                            <small>Confidence: ${data.confidence_score.toFixed(1)}%</small>
                         </div>
                     </div>
                     <hr>
                     <div class="row">
-                        <div class="col-sm-6"><strong>Student:</strong> ${data.student.name}</div>
-                        <div class="col-sm-6"><strong>Reg Number:</strong> ${data.student.registration_number}</div>
-                        <div class="col-sm-6"><strong>Department:</strong> ${data.student.department}</div>
-                        <div class="col-sm-6"><strong>Seat:</strong> ${data.student.seat_number || 'Not assigned'}</div>
+                        <div class="col-6"><strong>Name:</strong> ${data.student.name}</div>
+                        <div class="col-6"><strong>Reg:</strong> ${data.student.registration_number}</div>
                     </div>
                 </div>
             `;
-            
             showToast(`Welcome ${data.student.name}!`, 'success');
-            
+
         } else if (data.status === 'duplicate') {
-            // Duplicate verification
-            scanner.classList.add('duplicate');
+            pad.classList.add('error');
             icon.style.color = '#fd7e14';
-            
-            updateScannerDisplay('DUPLICATE VERIFICATION DETECTED');
-            updateScannerStatus('Duplicate', 'warning');
-            
-            result.innerHTML = `
-                <div class="alert alert-warning">
-                    <div class="d-flex align-items-center mb-2">
-                        <i class="fas fa-exclamation-triangle fa-2x me-3 text-warning"></i>
-                        <div>
-                            <h5 class="mb-1">Already Verified</h5>
-                            <small class="text-muted">First verified: ${new Date(data.first_verification_time).toLocaleTimeString()}</small>
-                        </div>
-                    </div>
-                    <hr>
-                    <p><strong>Student:</strong> ${data.student.name}</p>
-                    <p class="mb-0">${data.message}</p>
-                </div>
-            `;
-            
-            showToast('Student already verified for this exam', 'warning');
-            
-        } else if (data.status === 'not_registered') {
-            // Not registered for exam
-            scanner.classList.add('error');
-            icon.style.color = '#dc3545';
-            
-            updateScannerDisplay('STUDENT NOT REGISTERED FOR THIS EXAM');
-            updateScannerStatus('Not Registered', 'danger');
-            
-            result.innerHTML = `
-                <div class="alert alert-danger">
-                    <div class="d-flex align-items-center mb-2">
-                        <i class="fas fa-ban fa-2x me-3 text-danger"></i>
-                        <div>
-                            <h5 class="mb-1">Not Registered</h5>
-                        </div>
-                    </div>
-                    <hr>
-                    <p><strong>Student:</strong> ${data.student.name}</p>
-                    <p class="mb-0">${data.message}</p>
-                </div>
-            `;
-            
-            showToast('Student not registered for this exam', 'danger');
-            
+            updateDisplay('DUPLICATE - ALREADY VERIFIED');
+            result.innerHTML = `<div class="alert alert-warning"><h5>Already Verified</h5><p>${data.message}</p></div>`;
+            showToast('Student already verified', 'warning');
+
         } else {
-            // Failed verification
-            scanner.classList.add('error');
+            pad.classList.add('error');
             icon.style.color = '#dc3545';
-            
-            updateScannerDisplay('FINGERPRINT NOT RECOGNIZED');
-            updateScannerStatus('Failed', 'danger');
-            
-            result.innerHTML = `
-                <div class="alert alert-danger">
-                    <div class="d-flex align-items-center mb-2">
-                        <i class="fas fa-times-circle fa-2x me-3 text-danger"></i>
-                        <div>
-                            <h5 class="mb-1">Verification Failed</h5>
-                        </div>
-                    </div>
-                    <hr>
-                    <p class="mb-0">${data.message}</p>
-                </div>
-            `;
-            
-            showToast('Fingerprint not recognized', 'danger');
+            updateDisplay('VOICE NOT RECOGNIZED');
+            result.innerHTML = `<div class="alert alert-danger"><h5>Verification Failed</h5><p>${data.message}</p></div>`;
+            showToast('Voice not recognized', 'danger');
         }
-        
+
         result.style.display = 'block';
-        
-        // Reset scanner after 4 seconds
+
         setTimeout(() => {
-            scanner.classList.remove('success', 'error', 'duplicate');
-            scanner.classList.add('ready');
+            pad.classList.remove('success', 'error');
+            pad.classList.add('ready');
             icon.style.color = '#17a2b8';
             result.style.display = 'none';
-            updateScannerDisplay(`READY FOR NEXT VERIFICATION - ${selectedExam.code}`);
-            updateScannerStatus('Ready', 'info');
+            updateDisplay(`READY - ${selectedExam.code}`);
+            updateStatus('Ready', 'info');
         }, 4000);
-        
-        // Refresh stats
+
         refreshStats();
-        
     })
     .catch(error => {
-        scanner.classList.remove('scanning');
-        scanner.classList.add('error');
-        icon.style.color = '#dc3545';
-        
-        updateScannerDisplay('SYSTEM ERROR - VERIFICATION FAILED');
-        updateScannerStatus('Error', 'danger');
-        
-        result.innerHTML = `
-            <div class="alert alert-danger">
-                <h5><i class="fas fa-exclamation-triangle me-2"></i>System Error</h5>
-                <p class="mb-0">Error during verification: ${error}</p>
-            </div>
-        `;
-        result.style.display = 'block';
-        
-        showToast('System error during verification', 'danger');
-        
-        setTimeout(() => {
-            scanner.classList.remove('error');
-            scanner.classList.add('ready');
-            icon.style.color = '#17a2b8';
-            result.style.display = 'none';
-            updateScannerStatus('Ready', 'info');
-        }, 3000);
+        isListening = false;
+        pad.classList.remove('listening');
+        pad.classList.add('error');
+        indicator.style.display = 'none';
+        showToast('Verification error: ' + error, 'danger');
     });
 }
 
 function refreshStats() {
-    if (!verificationActive || !selectedExam) {
-        return;
-    }
-    
+    if (!verificationActive || !selectedExam) return;
+
     fetch(`/api/verification-session-stats/${selectedExam.id}`)
     .then(response => response.json())
     .then(data => {
         if (data.session_active) {
-            // Update statistics
             document.getElementById('verifiedCount').textContent = data.successful_verifications;
             document.getElementById('failedCount').textContent = data.failed_attempts;
             document.getElementById('duplicateCount').textContent = data.duplicate_attempts;
             document.getElementById('successRate').textContent = data.success_rate + '%';
-            document.getElementById('totalAttempts').textContent = `Total Attempts: ${data.total_attempts}`;
-            
-            // Update progress bar
+            document.getElementById('totalAttempts').textContent = `Total: ${data.total_attempts}`;
             document.getElementById('successProgressBar').style.width = data.success_rate + '%';
-            
-            // Update session time
-            document.getElementById('sessionTime').textContent = 
-                formatDuration(data.session_duration_minutes);
-            
-            // Update recent verifications
+
             updateRecentVerifications(data.recent_verifications);
         }
-    })
-    .catch(error => {
-        console.error('Error refreshing stats:', error);
     });
 }
 
 function updateRecentVerifications(verifications) {
     const container = document.getElementById('recentVerifications');
-    
-    if (verifications.length === 0) {
+    if (!verifications || verifications.length === 0) {
         container.innerHTML = '<div class="text-muted small">No recent verifications</div>';
         return;
     }
-    
+
     let html = '';
-    verifications.forEach(verification => {
-        const statusClass = verification.status === 'success' ? 'success' : 
-                          verification.status === 'duplicate' ? 'duplicate' : 'failed';
-        const statusIcon = verification.status === 'success' ? 'check' : 
-                         verification.status === 'duplicate' ? 'exclamation-triangle' : 'times';
-        
+    verifications.forEach(v => {
+        const statusClass = v.status === 'success' ? 'success' :
+                          v.status === 'duplicate' ? 'duplicate' : 'failed';
         html += `
             <div class="verification-entry ${statusClass}">
-                <div>
-                    <i class="fas fa-${statusIcon} me-2"></i>
-                    <strong>${verification.student_name}</strong>
-                    <div class="small text-muted">${verification.registration_number}</div>
-                </div>
-                <div class="text-end">
-                    <div class="small">${new Date(verification.timestamp).toLocaleTimeString()}</div>
-                    ${verification.confidence > 0 ? `<div class="small">${verification.confidence}%</div>` : ''}
-                </div>
+                <div><strong>${v.student_name}</strong><div class="small text-muted">${v.registration_number}</div></div>
+                <div class="text-end"><div class="small">${new Date(v.timestamp).toLocaleTimeString()}</div></div>
             </div>
         `;
     });
-    
     container.innerHTML = html;
 }
 
 function showAttendanceReport() {
-    if (!selectedExam) {
-        showToast('No active exam selected', 'warning');
-        return;
-    }
-    
-    fetch(`/api/exam-attendance-report/${selectedExam.id}`)
-    .then(response => response.json())
-    .then(data => {
-        const modal = new bootstrap.Modal(document.getElementById('attendanceReportModal'));
-        const body = document.getElementById('attendanceReportBody');
-        
-        let html = `
-            <div class="mb-4">
-                <h6>Exam: ${data.exam.title} (${data.exam.code})</h6>
-                <p class="text-muted mb-0">Date: ${new Date(data.exam.date).toLocaleDateString()}</p>
-                <p class="text-muted">Venue: ${data.exam.venue || 'Not specified'}</p>
-            </div>
-            
-            <div class="row mb-4">
-                <div class="col-md-3">
-                    <div class="text-center border rounded p-2">
-                        <h4 class="text-primary">${data.statistics.total_registered}</h4>
-                        <small>Registered</small>
-                    </div>
-                </div>
-                <div class="col-md-3">
-                    <div class="text-center border rounded p-2">
-                        <h4 class="text-success">${data.statistics.present}</h4>
-                        <small>Present</small>
-                    </div>
-                </div>
-                <div class="col-md-3">
-                    <div class="text-center border rounded p-2">
-                        <h4 class="text-danger">${data.statistics.absent}</h4>
-                        <small>Absent</small>
-                    </div>
-                </div>
-                <div class="col-md-3">
-                    <div class="text-center border rounded p-2">
-                        <h4 class="text-info">${data.statistics.attendance_percentage}%</h4>
-                        <small>Attendance</small>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="table-responsive">
-                <table class="table table-sm">
-                    <thead>
-                        <tr>
-                            <th>Reg Number</th>
-                            <th>Name</th>
-                            <th>Department</th>
-                            <th>Seat</th>
-                            <th>Status</th>
-                            <th>Check-in Time</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-        `;
-        
-        data.attendance_list.forEach(student => {
-            const statusBadge = student.is_present ? 
-                '<span class="badge bg-success">Present</span>' : 
-                '<span class="badge bg-danger">Absent</span>';
-            const checkInTime = student.attendance_details ? 
-                new Date(student.attendance_details.check_in_time).toLocaleTimeString() : 
-                '--';
-            
-            html += `
-                <tr>
-                    <td>${student.registration_number}</td>
-                    <td>${student.name}</td>
-                    <td>${student.department || 'N/A'}</td>
-                    <td>${student.seat_number || '--'}</td>
-                    <td>${statusBadge}</td>
-                    <td>${checkInTime}</td>
-                </tr>
-            `;
-        });
-        
-        html += `
-                    </tbody>
-                </table>
-            </div>
-        `;
-        
-        body.innerHTML = html;
-        modal.show();
-    })
-    .catch(error => {
-        showToast('Error loading attendance report: ' + error, 'danger');
-    });
+    showToast('Attendance report feature', 'info');
 }
 
-function testScanner() {
-    updateScannerDisplay('TESTING SCANNER CONNECTION...');
-    
+function testMicrophone() {
+    updateDisplay('TESTING MICROPHONE...');
     fetch('/api/scanner-status')
     .then(response => response.json())
     .then(data => {
         if (data.data.operational) {
-            updateScannerDisplay('SCANNER TEST SUCCESSFUL - HARDWARE OPERATIONAL');
-            showToast('Scanner test successful', 'success');
+            updateDisplay('MICROPHONE TEST SUCCESSFUL');
+            showToast('Microphone working', 'success');
         } else {
-            updateScannerDisplay('SCANNER TEST FAILED - HARDWARE NOT RESPONDING');
-            showToast('Scanner test failed', 'danger');
+            updateDisplay('MICROPHONE TEST FAILED');
+            showToast('Microphone not available', 'danger');
         }
-    })
-    .catch(error => {
-        updateScannerDisplay('SCANNER TEST ERROR - CONNECTION FAILED');
-        showToast('Scanner test error: ' + error, 'danger');
     });
 }
-
-function formatDuration(minutes) {
-    const hours = Math.floor(minutes / 60);
-    const mins = minutes % 60;
-    return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:00`;
-}
-
-function downloadReport() {
-    if (!selectedExam) {
-        showToast('No exam selected for report', 'warning');
-        return;
-    }
-    
-    // This would integrate with a PDF generation service
-    showToast('PDF download feature coming soon', 'info');
-}
-
-// Initialize
-document.addEventListener('DOMContentLoaded', function() {
-    updateScannerDisplay('SELECT AN EXAM TO BEGIN VERIFICATION...');
-    
-    // Auto-refresh stats every 30 seconds if session is active
-    setInterval(() => {
-        if (verificationActive) {
-            refreshStats();
-        }
-    }, 30000);
-});
 </script>
 {% endblock %}

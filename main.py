@@ -9,13 +9,25 @@ from flask import Flask, render_template, request, jsonify, url_for, flash
 from flask_login import UserMixin, LoginManager, current_user, login_user, logout_user
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import Integer, String, ForeignKey, DateTime, Boolean, Numeric, LargeBinary, Date, Time, func, select, \
-    distinct
+    distinct, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from werkzeug.utils import redirect
-from collections import defaultdict
 from sqlalchemy import and_, or_
 from fingerprint_matcher import FingerprintMatcher
-from fingerprint_scanner import FingerprintScanner
+from voice_recognition import VoiceBiometricSystem as DigitalPersonaUSBScanner
+# Add after imports
+import pytz
+
+# Helper function
+def ensure_timezone_aware(dt):
+    """Ensure datetime is timezone-aware (UTC)"""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+# from voice_biometric_system import VoiceBiometricSystem as DigitalPersonaUSBScanner
+
 
 app = Flask(__name__)
 
@@ -37,91 +49,171 @@ class Student(db.Model):
     __tablename__ = "students"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    registration_number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    registration_number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
     last_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    email:Mapped[Optional[str]] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    email: Mapped[Optional[str]] = mapped_column(String(255))
     department: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc),
+                                                 onupdate=lambda: datetime.now(timezone.utc))
 
-    # relationships
-    fingerprints: Mapped[List["FingerprintTemplate"]] = relationship(back_populates="student",
-                                                      lazy="select", cascade="all, delete-orphan")
-    registrations: Mapped[List["ExamRegistration"]] = relationship(back_populates="student", lazy="select")
+    # Relationships
+    voiceprints: Mapped[List["VoiceprintTemplate"]] = relationship(
+        back_populates="student",
+        lazy="selectin",  # Changed from "select" for better performance
+        cascade="all, delete-orphan"
+    )
+    registrations: Mapped[List["ExamRegistration"]] = relationship(
+        back_populates="student",
+        lazy="select"
+    )
 
     @property
     def full_name(self):
         return f"{self.first_name} {self.last_name}"
 
     @property
-    def has_fingerprint(self):
-        return len(self.fingerprints) > 0
+    def has_voiceprint(self):
+        """Check if student has an active voiceprint enrolled"""
+        return any(vp.is_active for vp in self.voiceprints)
 
-class FingerprintTemplate(db.Model):
-    __tablename__ = "fingerprint_templates"
+    @property
+    def active_voiceprint(self):
+        """Get the most recent active voiceprint"""
+        active = [vp for vp in self.voiceprints if vp.is_active]
+        return active[-1] if active else None
+
+    def __repr__(self):
+        return f"<Student {self.registration_number}: {self.full_name}>"
+
+
+class VoiceprintTemplate(db.Model):
+    """Voice biometric template storage"""
+    __tablename__ = "voiceprint_templates"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    student_id: Mapped[int] = mapped_column(Integer, ForeignKey("students.id"), nullable=False)
+    student_id: Mapped[int] = mapped_column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+
+    # Voice template data (stored as JSON string)
     template_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    template_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    enrollment_date: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda : datetime.now(timezone.utc))
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    quality_score: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    template_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+
+    # Audio metadata
+    sample_rate: Mapped[int] = mapped_column(Integer, default=16000)
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=3)
+    audio_format: Mapped[str] = mapped_column(String(20), default="MFCC")
+
+    # Quality metrics
+    quality_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    pitch_mean: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 2))
+    confidence_level: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2))
+
+    # Status and timestamps
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    enrollment_date: Mapped[datetime] = mapped_column(DateTime, nullable=False,
+                                                      default=lambda: datetime.now(timezone.utc))
+    last_verified: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    verification_count: Mapped[int] = mapped_column(Integer, default=0)
 
     # Relationships
-    student: Mapped["Student"] = relationship(back_populates="fingerprints")
+    student: Mapped["Student"] = relationship(back_populates="voiceprints")
     verification_attempts: Mapped[List["VerificationAttempt"]] = relationship(
-        back_populates="matched_template"
+        back_populates="matched_template",
+        cascade="all, delete-orphan"
     )
+
+    def __repr__(self):
+        return f"<Voiceprint {self.id} - Student {self.student_id} - Quality: {self.quality_score}>"
 
 class Exam(db.Model):
     __tablename__ = "exams"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    exam_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    exam_code: Mapped[str] = mapped_column(String(20), nullable=False, unique=True, index=True)
     exam_title: Mapped[str] = mapped_column(String(255), nullable=False)
-    exam_date: Mapped[date] = mapped_column(Date, nullable=False)
+    exam_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[Optional[time]] = mapped_column(Time)
     venue: Mapped[Optional[str]] = mapped_column(String(255))
     duration_minutes: Mapped[int] = mapped_column(Integer, default=180)
-    status: Mapped[str] = mapped_column(String(20), default="scheduled")  # scheduled, active, completed
+    status: Mapped[str] = mapped_column(String(20), default="scheduled",
+                                        index=True)  # scheduled, active, completed, cancelled
+    max_capacity: Mapped[Optional[int]] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc),
+                                                 onupdate=lambda: datetime.now(timezone.utc))
 
     # Relationships
-    registrations: Mapped[List["ExamRegistration"]] = relationship(back_populates="exam", lazy="select")
-    verifications: Mapped[List["VerificationAttempt"]] = relationship(back_populates="exam", lazy="select")
+    registrations: Mapped[List["ExamRegistration"]] = relationship(
+        back_populates="exam",
+        lazy="select",
+        cascade="all, delete-orphan"
+    )
+    verifications: Mapped[List["VerificationAttempt"]] = relationship(
+        back_populates="exam",
+        lazy="select",
+        cascade="all, delete-orphan"
+    )
+    sessions: Mapped[List["VerificationSession"]] = relationship(
+        back_populates="exam",
+        cascade="all, delete-orphan"
+    )
+    attendance_records: Mapped[List["AttendanceRecord"]] = relationship(
+        back_populates="exam",
+        cascade="all, delete-orphan"
+    )
 
+    def __repr__(self):
+        return f"<Exam {self.exam_code}: {self.exam_title}>"
 
 class ExamRegistration(db.Model):
     __tablename__ = "exam_registrations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False)
-    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
     registration_date: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
-    seat_number: Mapped[str | None] = mapped_column(String(20))
+    seat_number: Mapped[Optional[str]] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="registered")  # registered, verified, absent
 
     # Relationships
     student: Mapped["Student"] = relationship(back_populates="registrations")
-    exam: Mapped[Exam] = relationship(back_populates="registrations")
+    exam: Mapped["Exam"] = relationship(back_populates="registrations")
+
+    def __repr__(self):
+        return f"<ExamRegistration Student:{self.student_id} Exam:{self.exam_id}>"
 
 
 class VerificationAttempt(db.Model):
+    """Record of each voice verification attempt"""
     __tablename__ = "verification_attempts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False)
-    student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), nullable=True)  # Null if failed
-    verification_timestamp: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    verification_status: Mapped[str] = mapped_column(String(20), nullable=False)  # success, failed
-    confidence_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    template_matched: Mapped[int | None] = mapped_column(ForeignKey("fingerprint_templates.id"))
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
+    student_id: Mapped[Optional[int]] = mapped_column(ForeignKey("students.id"), nullable=True, index=True)
+    template_matched: Mapped[Optional[int]] = mapped_column(ForeignKey("voiceprint_templates.id"), index=True)
+
+    # Verification details
+    verification_timestamp: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc),
+                                                             index=True)
+    verification_status: Mapped[str] = mapped_column(String(20),
+                                                     nullable=False)  # success, failed, duplicate, not_registered
+    confidence_score: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2))
+
+    # Additional info
+    attempt_number: Mapped[int] = mapped_column(Integer, default=1)
+    error_message: Mapped[Optional[str]] = mapped_column(Text)
 
     # Relationships
     exam: Mapped["Exam"] = relationship(back_populates="verifications")
-    student: Mapped[Optional["Student"]] = relationship()  # No back_populates since it's optional
-    matched_template: Mapped[Optional["FingerprintTemplate"]] = relationship(
-        back_populates="verification_attempts")
+    student: Mapped[Optional["Student"]] = relationship()
+    matched_template: Mapped[Optional["VoiceprintTemplate"]] = relationship(
+        back_populates="verification_attempts"
+    )
+
+    def __repr__(self):
+        return f"<VerificationAttempt {self.id} - {self.verification_status} - {self.confidence_score}%>"
 
 
 class User(UserMixin, db.Model):
@@ -129,44 +221,74 @@ class User(UserMixin, db.Model):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
-    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
     password: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), default="operator")  # admin, operator
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    last_login: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+    def __repr__(self):
+        return f"<User {self.email} - {self.role}>"
 
 class AttendanceRecord(db.Model):
-    """Track student attendance for exams"""
     __tablename__ = "attendance_records"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False)
-    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False)
-    verification_attempt_id: Mapped[int] = mapped_column(ForeignKey("verification_attempts.id"), nullable=False)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    verification_attempt_id: Mapped[int] = mapped_column(ForeignKey("verification_attempts.id"), nullable=False, unique=True)
+
     check_in_time: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
-    seat_number: Mapped[str | None] = mapped_column(String(20))
-    status: Mapped[str] = mapped_column(String(20), default="present")  # present, absent, late
+    seat_number: Mapped[Optional[str]] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="present")  # present, late, left_early
+
+    # Additional tracking
+    check_out_time: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
 
     # Relationships
-    exam: Mapped["Exam"] = relationship()
+    exam: Mapped["Exam"] = relationship(back_populates="attendance_records")
     student: Mapped["Student"] = relationship()
     verification_attempt: Mapped["VerificationAttempt"] = relationship()
+
+    def __repr__(self):
+        return f"<Attendance Exam:{self.exam_id} Student:{self.student_id} - {self.status}>"
 
 class VerificationSession(db.Model):
     """Track verification sessions for exams"""
     __tablename__ = "verification_sessions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False)
-    session_start: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
-    session_end: Mapped[datetime | None] = mapped_column(DateTime)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
     operator_id: Mapped[int] = mapped_column(ForeignKey("user.id"), nullable=False)
+
+    # Session timing
+    session_start: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    session_end: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+
+    # Statistics
     total_attempts: Mapped[int] = mapped_column(Integer, default=0)
     successful_verifications: Mapped[int] = mapped_column(Integer, default=0)
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     duplicate_attempts: Mapped[int] = mapped_column(Integer, default=0)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    # Session notes
+    notes: Mapped[Optional[str]] = mapped_column(Text)
 
     # Relationships
-    exam: Mapped["Exam"] = relationship()
+    exam: Mapped["Exam"] = relationship(back_populates="sessions")
     operator: Mapped["User"] = relationship()
+
+    @property
+    def success_rate(self):
+        if self.total_attempts == 0:
+            return 0.0
+        return round((self.successful_verifications / self.total_attempts) * 100, 2)
+
+    def __repr__(self):
+        return f"<VerificationSession {self.id} - Exam:{self.exam_id} - Active:{self.is_active}>"
 
 @login_manager.user_loader
 def load_user(user_id):
@@ -174,51 +296,52 @@ def load_user(user_id):
 
 
 with app.app_context():
+    # db.drop_all()
     db.create_all()
 
-try:
-    # Example for Digital Persona U.are.U SDK
-    # You'll need to install the appropriate SDK for your scanner
-    import digitalpersona as dp
-    scanner = dp.UareUGlobal()
-
-    # For ZKTeco devices
-    # from zk import ZK
-    # scanner = ZK('192.168.1.201', port=4370)
-
-    # For camera-based fingerprint capture using OpenCV
-    import cv2
-
-    SCANNER_AVAILABLE = True
-
-except ImportError as e:
-    print(f"Scanner SDK not available: {e}")
-    SCANNER_AVAILABLE = False
+# try:
+#     # Example for Digital Persona U.are.U SDK
+#     # You'll need to install the appropriate SDK for your scanner
+#     import digitalpersona as dp
+#     scanner = dp.UareUGlobal()
+#
+#     # For ZKTeco devices
+#     # from zk import ZK
+#     # scanner = ZK('192.168.1.201', port=4370)
+#
+#     # For camera-based fingerprint capture using OpenCV
+#     import cv2
+#
+#     SCANNER_AVAILABLE = True
+#
+# except ImportError as e:
+#     print(f"Scanner SDK not available: {e}")
+#     SCANNER_AVAILABLE = False
 
 # Scanner Persona Configuration
 SCANNER_PERSONA = {
-    "name": "NEXUS-7",
+    "name": "NEXUS-7 Voice Biometric",  # Changed from empty string
     "version": "2.1.4",
     "responses": {
         "idle": "SYSTEM READY - AWAITING STUDENT DATA...",
-        "student_found": "STUDENT VERIFIED - BIOMETRIC SCAN AUTHORIZED",
+        "student_found": "STUDENT VERIFIED - VOICE CAPTURE AUTHORIZED",  # Changed
         "student_not_found": "ERROR: STUDENT RECORD NOT FOUND IN DATABASE",
-        "already_enrolled": "WARNING: BIOMETRIC DATA ALREADY EXISTS FOR THIS STUDENT",
-        "scanning_start": "INITIATING BIOMETRIC CAPTURE SEQUENCE...",
-        "scanning_progress": "ANALYZING RIDGE PATTERNS AND MINUTIAE...",
-        "scanning_complete": "BIOMETRIC TEMPLATE GENERATED SUCCESSFULLY",
-        "enrollment_start": "ENCRYPTING AND STORING BIOMETRIC DATA...",
-        "enrollment_success": "ENROLLMENT COMPLETE - BIOMETRIC DATA SECURED",
+        "already_enrolled": "WARNING: VOICE PRINT ALREADY EXISTS FOR THIS STUDENT",  # Changed
+        "scanning_start": "INITIATING VOICE CAPTURE SEQUENCE...",  # Changed
+        "scanning_progress": "ANALYZING VOICE PATTERNS AND FEATURES...",  # Changed
+        "scanning_complete": "VOICE TEMPLATE GENERATED SUCCESSFULLY",  # Changed
+        "enrollment_start": "ENCRYPTING AND STORING VOICE BIOMETRIC DATA...",  # Changed
+        "enrollment_success": "ENROLLMENT COMPLETE - VOICE BIOMETRIC DATA SECURED",  # Changed
         "enrollment_error": "ENROLLMENT FAILED - PLEASE RETRY OPERATION",
-        "quality_low": "SCAN QUALITY INSUFFICIENT - PLEASE RESCAN",
+        "quality_low": "VOICE QUALITY INSUFFICIENT - PLEASE SPEAK AGAIN",  # Changed
         "system_error": "SYSTEM ERROR - PLEASE CONTACT ADMINISTRATOR",
-        "hardware_error": "SCANNER HARDWARE NOT RESPONDING - CHECK CONNECTION"
+        "hardware_error": "MICROPHONE NOT RESPONDING - CHECK CONNECTION"  # Changed
     }
 }
 
 
 # Initialize scanner
-fingerprint_scanner = FingerprintScanner("opencv")  # Change to your scanner type
+biometric_scanner = DigitalPersonaUSBScanner()  # Change to your scanner type
 
 # Initialize matcher
 fingerprint_matcher = FingerprintMatcher()
@@ -239,6 +362,38 @@ def generate_scanner_response(status, additional_data=None):
 @app.route("/")
 def index():
     return render_template("login.html")
+
+
+@app.route("/api/test-db")
+def test_db():
+    """Test database connectivity"""
+    try:
+        # Test voiceprints table
+        count = db.session.execute(
+            select(func.count()).select_from(VoiceprintTemplate)
+        ).scalar()
+
+        # Test students
+        students = db.session.execute(
+            select(Student)
+        ).scalars().all()
+
+        return jsonify({
+            "success": True,
+            "voiceprints_count": count,
+            "students_count": len(students),
+            "students": [
+                {
+                    "id": s.id,
+                    "name": s.full_name,
+                    "has_voiceprint": s.has_voiceprint
+                }
+                for s in students
+            ]
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 
 @app.route("/api/login", methods=["POST"])
 def login():
@@ -276,7 +431,7 @@ def dashboard():
         ).scalar(),
 
         'enrolled_fingerprints': db.session.execute(
-            select(func.count(distinct(FingerprintTemplate.student_id)))
+            select(func.count(distinct(VoiceprintTemplate.student_id)))
         ).scalar(),
 
         'total_exams': db.session.execute(
@@ -381,8 +536,8 @@ def view_result():
 @app.route("/enrollment")
 def enrollment():
     """Enhanced enrollment page with real scanner integration"""
-    scanner_status = fingerprint_scanner.is_connected
-    scanner_type = fingerprint_scanner.scanner_type
+    scanner_status = biometric_scanner.is_connected
+    scanner_type = biometric_scanner.scanner_type
 
     return render_template("enrollment.html",
                            scanner_available=scanner_status,
@@ -392,31 +547,43 @@ def enrollment():
 
 @app.route("/api/lookup-student", methods=["POST"])
 def lookup_student():
-    # Look up student by registration number
-    reg_number = request.json.get("registration_number")
+    """Look up student by registration number"""
+    try:
+        reg_number = request.json.get("registration_number")
 
-    if not reg_number:
+        if not reg_number:
+            return jsonify({"error": "Registration number required"}), 400
+
+        # Query with eager loading of voiceprints
+        student = db.session.execute(
+            select(Student)
+            .where(Student.registration_number == reg_number)
+        ).scalar_one_or_none()
+
+        if not student:
+            return jsonify({"error": "Student not found"}), 404
+
+        # Get voiceprint info
+        has_voiceprint = student.has_voiceprint
+        active_voiceprint = student.active_voiceprint
+
         return jsonify({
-            "error": "Registration number required"
-        }), 400
+            "id": student.id,
+            "registration_number": student.registration_number,
+            "first_name": student.first_name,
+            "last_name": student.last_name,
+            "department": student.department or 'N/A',
+            "has_fingerprint": has_voiceprint,  # Keep name for frontend compatibility
+            "fingerprint_count": len([vp for vp in student.voiceprints if vp.is_active]),
+            "last_enrollment": active_voiceprint.enrollment_date.isoformat() if active_voiceprint else None
+        })
 
-    # student = Student.query.filter_by(registration_number=reg_number).first()
-    student = db.session.execute(select(Student).where(Student.registration_number == reg_number)).scalar()
+    except Exception as e:
+        print(f"Student lookup error: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
 
-    if not student:
-        return jsonify({
-            "error": "Student not found"
-        }), 404
-
-    return jsonify({
-        "id": student.id,
-        "registration_number": student.registration_number,
-        "first_name": student.first_name,
-        "last_name": student.last_name,
-        "department": student.department or 'N/A',
-        "has_fingerprint": student.has_fingerprint,
-        "fingerprint_count": len(student.fingerprints)
-    })
 
 
 @app.route("/verification")
@@ -545,13 +712,13 @@ def get_scanner_status():
     """Get current scanner system status"""
     try:
         scanner_data = {
-            "operational": fingerprint_scanner.is_connected,
-            "scanner_type": fingerprint_scanner.scanner_type,
+            "operational": biometric_scanner.is_connected,
+            "scanner_type": biometric_scanner.scanner_type,
             "temperature": "Normal",
             "last_calibration": "2024-01-15T10:30:00Z"
         }
 
-        if fingerprint_scanner.is_connected:
+        if biometric_scanner.is_connected:
             response = generate_scanner_response("idle", scanner_data)
         else:
             response = generate_scanner_response("hardware_error", scanner_data)
@@ -605,31 +772,62 @@ def initiate_fingerprint_scan():
 
 @app.route("/api/capture-fingerprint", methods=["POST"])
 def capture_fingerprint():
-    """Capture fingerprint from scanner hardware"""
+    """Capture voice biometric from microphone"""
     try:
         data = request.json
         student_id = data.get('student_id')
 
-        if not fingerprint_scanner.is_connected:
+        if not biometric_scanner.is_connected:
             return jsonify(generate_scanner_response("hardware_error")), 500
 
-        # Capture fingerprint from hardware
-        scan_result = fingerprint_scanner.capture_fingerprint()
+        print(f"Starting voice capture for student {student_id}...")
 
-        if scan_result['quality_score'] < 70:
+        # Capture voice from microphone
+        scan_result = biometric_scanner.capture_fingerprint()
+
+        print(f"Voice captured. Quality: {scan_result['quality_score']}")
+
+        if scan_result['quality_score'] < 60:
             return jsonify(generate_scanner_response("quality_low", {
                 "quality_score": scan_result['quality_score'],
                 "retry_recommended": True
             }))
 
+        # Safely extract voice-specific metrics
+        try:
+            # Parse template if it's a string
+            if isinstance(scan_result.get('template'), str):
+                import json
+                template_data = json.loads(scan_result['template'])
+            else:
+                template_data = scan_result.get('template_data', {})
+
+            features = template_data.get('features', {})
+            pitch_mean = features.get('pitch_mean', 0)
+
+        except Exception as e:
+            print(f"Error extracting voice features: {e}")
+            # Use defaults if extraction fails
+            pitch_mean = 0
+            features = {}
+
         # Return successful scan
-        return jsonify(generate_scanner_response("scanning_complete", {
+        response_data = {
             "quality_score": scan_result['quality_score'],
-            "minutiae_count": len(scan_result['template']),
-            "scan_data": scan_result['image_data']  # Base64 encoded image
-        }))
+            "minutiae_count": len(str(scan_result.get('template', ''))),
+            "pitch_mean": float(pitch_mean) if pitch_mean else 0,
+            "scan_data": scan_result['image_data']  # Base64 encoded audio
+        }
+
+        print(f"Returning response: {response_data}")
+
+        return jsonify(generate_scanner_response("scanning_complete", response_data))
 
     except Exception as e:
+        print(f"Capture error: {e}")
+        import traceback
+        traceback.print_exc()
+
         return jsonify(generate_scanner_response("system_error", {
             "error": str(e)
         })), 500
@@ -637,51 +835,91 @@ def capture_fingerprint():
 
 @app.route("/api/enroll-fingerprint", methods=["POST"])
 def enroll_fingerprint():
-    """Enroll captured fingerprint into database"""
+    """Enroll captured voiceprint into database"""
     try:
         data = request.json
         student_id = data.get('student_id')
-        scan_data = data.get('scan_data')  # Base64 encoded fingerprint data
+        scan_data = data.get('scan_data')  # Base64 encoded voice data
+        quality_score = data.get('quality_score', 85.0)
+
+        print(f"\n=== ENROLLMENT REQUEST ===")
+        print(f"Student ID: {student_id}")
+        print(f"Quality Score: {quality_score}")
 
         if not student_id or not scan_data:
             return jsonify(generate_scanner_response("enrollment_error", {
                 "error": "Missing required data"
             })), 400
 
-        # Get student
+        # Get student with explicit session
         student = db.session.execute(
             select(Student).where(Student.id == student_id)
-        ).scalar()
+        ).scalar_one_or_none()
 
         if not student:
-            return jsonify(generate_scanner_response("student_not_found"))
+            return jsonify(generate_scanner_response("student_not_found")), 404
 
-        # Process fingerprint template
+        print(f"Student found: {student.full_name}")
+
+        # Deactivate old voiceprints (keep history but mark inactive)
+        if student.voiceprints:
+            for old_vp in student.voiceprints:
+                old_vp.is_active = False
+            print(f"Deactivated {len(student.voiceprints)} old voiceprints")
+
+        # Process voiceprint template
         template_data = base64.b64decode(scan_data)
         template_hash = hashlib.sha256(template_data).hexdigest()
 
-        # Create fingerprint template record
-        fingerprint_template = FingerprintTemplate(
+        print(f"Template hash: {template_hash[:16]}...")
+
+        # Check for duplicate hash
+        existing = db.session.execute(
+            select(VoiceprintTemplate)
+            .where(VoiceprintTemplate.template_hash == template_hash)
+        ).scalar_one_or_none()
+
+        if existing:
+            print(f"⚠ Duplicate template hash found!")
+            return jsonify(generate_scanner_response("enrollment_error", {
+                "error": "This voiceprint has already been enrolled"
+            })), 400
+
+        # Create voiceprint template record
+        voiceprint = VoiceprintTemplate(
             student_id=student_id,
             template_data=template_data,
             template_hash=template_hash,
+            sample_rate=16000,
+            duration_seconds=3,
+            audio_format="MFCC",
+            quality_score=Decimal(str(quality_score)),
             enrollment_date=datetime.now(timezone.utc),
             is_active=True,
-            quality_score=Decimal(str(data.get('quality_score', 85.0)))
+            verification_count=0
         )
 
-        db.session.add(fingerprint_template)
+        db.session.add(voiceprint)
+
+        # Commit the transaction
         db.session.commit()
+
+        print(f"✓ Voiceprint enrolled successfully! ID: {voiceprint.id}")
+        print(f"=== ENROLLMENT COMPLETE ===\n")
 
         return jsonify(generate_scanner_response("enrollment_success", {
             "student_name": student.full_name,
-            "template_id": fingerprint_template.id,
-            "quality_score": float(fingerprint_template.quality_score),
-            "enrollment_time": fingerprint_template.enrollment_date.isoformat()
+            "template_id": voiceprint.id,
+            "quality_score": float(voiceprint.quality_score),
+            "enrollment_time": voiceprint.enrollment_date.isoformat()
         }))
 
     except Exception as e:
         db.session.rollback()
+        print(f"❌ ENROLLMENT ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+
         return jsonify(generate_scanner_response("enrollment_error", {
             "error": str(e)
         })), 500
@@ -748,10 +986,13 @@ def start_verification_session():
 
 @app.route("/api/verify-fingerprint", methods=["POST"])
 def verify_fingerprint():
-    """Enhanced fingerprint verification with duplicate detection"""
+    """Enhanced voice biometric verification with duplicate detection"""
     try:
         data = request.json
         exam_id = data.get('exam_id')
+
+        print(f"\n=== VERIFICATION REQUEST STARTED ===")
+        print(f"Exam ID: {exam_id}")
 
         if not exam_id:
             return jsonify({"error": "Exam ID required"}), 400
@@ -762,63 +1003,95 @@ def verify_fingerprint():
                 and_(VerificationSession.exam_id == exam_id,
                      VerificationSession.is_active == True)
             )
-        ).scalar()
+        ).scalar_one_or_none()
 
         if not active_session:
+            print("ERROR: No active session found")
             return jsonify({
                 "success": False,
                 "status": "error",
                 "message": "No active verification session found"
             }), 400
 
-        # Capture fingerprint from scanner
-        if not fingerprint_scanner.is_connected:
+        print(f"Active session found: {active_session.id}")
+
+        # Check microphone connection
+        if not biometric_scanner.is_connected:
+            print("ERROR: Microphone not connected")
             return jsonify({
                 "success": False,
                 "status": "error",
-                "message": "Scanner hardware not available"
+                "message": "Microphone not available"
             }), 500
 
-        # Capture current fingerprint
+        print("Microphone connected, starting voice capture...")
+
+        # Capture current voice sample
         try:
-            current_scan = fingerprint_scanner.capture_fingerprint()
+            current_scan = biometric_scanner.capture_fingerprint()
+            print(f"Voice captured! Quality: {current_scan.get('quality_score', 'N/A')}")
         except Exception as e:
+            print(f"ERROR during voice capture: {e}")
+            import traceback
+            traceback.print_exc()
             return jsonify({
                 "success": False,
                 "status": "error",
-                "message": f"Fingerprint capture failed: {str(e)}"
+                "message": f"Voice capture failed: {str(e)}"
             }), 500
 
-        # Get all active fingerprint templates
-        templates = db.session.execute(
-            select(FingerprintTemplate).where(FingerprintTemplate.is_active == True)
+        # Get all active voiceprint templates
+        print("Fetching stored voice templates...")
+        voiceprints = db.session.execute(
+            select(VoiceprintTemplate)
+            .where(VoiceprintTemplate.is_active == True)
         ).scalars().all()
+
+        print(f"Found {len(voiceprints)} active voiceprint templates")
+
+        if len(voiceprints) == 0:
+            print("WARNING: No voiceprint templates in database!")
+            return jsonify({
+                "success": False,
+                "status": "no_match",
+                "message": "No enrolled voiceprints found in database"
+            })
 
         best_match = None
         best_score = 0
         match_details = None
 
         # Match against all templates
-        for template in templates:
+        print("Starting voice matching process...")
+        for idx, voiceprint in enumerate(voiceprints):
             try:
-                # Decode stored template data
-                if isinstance(template.template_data, bytes):
-                    stored_template = template.template_data.decode('utf-8')
+                # Decode stored template
+                if isinstance(voiceprint.template_data, bytes):
+                    stored_template = voiceprint.template_data.decode('utf-8')
                 else:
-                    stored_template = template.template_data
+                    stored_template = voiceprint.template_data
 
-                confidence_score, details = fingerprint_matcher.match_templates(
-                    current_scan, stored_template
+                print(f"Comparing with voiceprint {idx + 1}/{len(voiceprints)} (Student ID: {voiceprint.student_id})")
+
+                # Compare
+                confidence_score, is_match = biometric_scanner.compare_fingerprints(
+                    current_scan['template'],
+                    stored_template
                 )
 
-                if confidence_score > best_score and confidence_score >= fingerprint_matcher.matching_threshold:
-                    best_match = template
+                print(f"  - Confidence: {confidence_score:.2f}%, Match: {is_match}")
+
+                if confidence_score > best_score and is_match:
+                    best_match = voiceprint
                     best_score = confidence_score
-                    match_details = details
+                    match_details = {"confidence": confidence_score}
+                    print(f"  - NEW BEST MATCH! Score: {best_score:.2f}%")
 
             except Exception as e:
-                print(f"Error matching template {template.id}: {e}")
+                print(f"Error matching voiceprint {voiceprint.id}: {e}")
                 continue
+
+        print(f"\nMatching complete. Best score: {best_score:.2f}%")
 
         # Update session statistics
         active_session.total_attempts += 1
@@ -834,19 +1107,19 @@ def verify_fingerprint():
         )
 
         db.session.add(verification)
-        db.session.flush()  # Get the ID
+        db.session.flush()  # Get verification.id
 
         if best_match:
-            # Check for duplicate verification (student already verified for this exam)
+            # Check for duplicate verification
             existing_attendance = db.session.execute(
                 select(AttendanceRecord).where(
                     and_(AttendanceRecord.exam_id == exam_id,
                          AttendanceRecord.student_id == best_match.student_id)
                 )
-            ).scalar()
+            ).scalar_one_or_none()
 
             if existing_attendance:
-                # Duplicate verification
+                print(f"DUPLICATE: Student already verified")
                 active_session.duplicate_attempts += 1
                 db.session.commit()
 
@@ -864,16 +1137,16 @@ def verify_fingerprint():
                     "confidence_score": float(best_score)
                 })
 
-            # Check if student is registered for this exam
+            # Check if student is registered for exam
             registration = db.session.execute(
                 select(ExamRegistration).where(
                     and_(ExamRegistration.exam_id == exam_id,
                          ExamRegistration.student_id == best_match.student_id)
                 )
-            ).scalar()
+            ).scalar_one_or_none()
 
             if not registration:
-                # Student not registered for this exam
+                print(f"ERROR: Student not registered for this exam")
                 active_session.failed_attempts += 1
                 verification.verification_status = "not_registered"
                 db.session.commit()
@@ -891,7 +1164,7 @@ def verify_fingerprint():
                     "confidence_score": float(best_score)
                 })
 
-            # Successful verification - create attendance record
+            # Successful verification - create attendance
             attendance = AttendanceRecord(
                 exam_id=exam_id,
                 student_id=best_match.student_id,
@@ -901,9 +1174,16 @@ def verify_fingerprint():
                 status="present"
             )
 
+            # Update voiceprint verification count
+            best_match.verification_count += 1
+            best_match.last_verified = datetime.now(timezone.utc)
+
             db.session.add(attendance)
             active_session.successful_verifications += 1
             db.session.commit()
+
+            print(f"SUCCESS: Attendance recorded for {best_match.student.full_name}")
+            print(f"=== VERIFICATION COMPLETE ===\n")
 
             return jsonify({
                 "success": True,
@@ -928,21 +1208,27 @@ def verify_fingerprint():
             active_session.failed_attempts += 1
             db.session.commit()
 
+            print(f"FAILED: No matching voice (best score: {best_score:.2f}%)")
+            print(f"=== VERIFICATION COMPLETE ===\n")
+
             return jsonify({
                 "success": False,
                 "status": "no_match",
-                "message": "Fingerprint not recognized. Please try again or contact administrator.",
+                "message": "Voice not recognized. Please try again.",
                 "verification_id": verification.id,
                 "best_score": float(best_score)
             })
 
     except Exception as e:
         db.session.rollback()
-        print(f"Verification error: {e}")
+        print(f"CRITICAL ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+
         return jsonify({
             "success": False,
             "status": "error",
-            "message": f"System error during verification: {str(e)}"
+            "message": f"System error: {str(e)}"
         }), 500
 
 
@@ -1003,46 +1289,97 @@ def get_verification_session_stats(exam_id):
         ).scalar()
 
         if not active_session:
-            return jsonify({"error": "No active session"}), 404
+            return jsonify({
+                "session_active": False,
+                "error": "No active session",
+                "total_attempts": 0,
+                "successful_verifications": 0,
+                "failed_attempts": 0,
+                "duplicate_attempts": 0,
+                "success_rate": 0,
+                "recent_verifications": []
+            }), 200
 
         # Get recent verifications
-        recent_verifications = db.session.execute(
-            select(VerificationAttempt, Student.first_name, Student.last_name, Student.registration_number)
-            .outerjoin(Student)
-            .where(
-                and_(VerificationAttempt.exam_id == exam_id,
-                     VerificationAttempt.verification_timestamp >= active_session.session_start)
-            )
-            .order_by(VerificationAttempt.verification_timestamp.desc())
-            .limit(10)
-        ).all()
+        try:
+            session_start = ensure_timezone_aware(active_session.session_start)
+            recent_verifications = db.session.execute(
+                select(VerificationAttempt, Student.first_name, Student.last_name, Student.registration_number)
+                .outerjoin(Student)
+                .where(
+                    and_(VerificationAttempt.exam_id == exam_id,
+                         VerificationAttempt.verification_timestamp >= session_start)
+                )
+                .order_by(VerificationAttempt.verification_timestamp.desc())
+                .limit(10)
+            ).all()
 
-        recent_list = []
-        for verification, first_name, last_name, reg_number in recent_verifications:
-            recent_list.append({
-                "timestamp": verification.verification_timestamp.isoformat(),
-                "status": verification.verification_status,
-                "student_name": f"{first_name} {last_name}" if first_name else "Unknown",
-                "registration_number": reg_number,
-                "confidence": float(verification.confidence_score) if verification.confidence_score else 0
-            })
+            recent_list = []
+            for verification, first_name, last_name, reg_number in recent_verifications:
+                recent_list.append({
+                    "timestamp": verification.verification_timestamp.isoformat(),
+                    "status": verification.verification_status,
+                    "student_name": f"{first_name} {last_name}" if first_name else "Unknown",
+                    "registration_number": reg_number or "N/A",
+                    "confidence": float(verification.confidence_score) if verification.confidence_score else 0
+                })
+        except Exception as e:
+            print(f"Error fetching recent verifications: {e}")
+            import traceback
+            traceback.print_exc()
+            recent_list = []
 
-        session_duration = datetime.now(timezone.utc) - active_session.session_start
+        # Calculate session duration safely
+        try:
+            current_time = datetime.now(timezone.utc)
+            session_start = ensure_timezone_aware(active_session.session_start)
+
+            session_duration = current_time - session_start
+            duration_minutes = int(session_duration.total_seconds() / 60)
+        except Exception as e:
+            print(f"Error calculating duration: {e}")
+            import traceback
+            traceback.print_exc()
+            duration_minutes = 0
+
+        # Calculate success rate safely
+        try:
+            if active_session.total_attempts > 0:
+                success_rate = round(
+                    (active_session.successful_verifications / active_session.total_attempts) * 100, 2
+                )
+            else:
+                success_rate = 0
+        except Exception as e:
+            print(f"Error calculating success rate: {e}")
+            success_rate = 0
 
         return jsonify({
             "session_active": True,
-            "session_duration_minutes": int(session_duration.total_seconds() / 60),
-            "total_attempts": active_session.total_attempts,
-            "successful_verifications": active_session.successful_verifications,
-            "failed_attempts": active_session.failed_attempts,
-            "duplicate_attempts": active_session.duplicate_attempts,
-            "success_rate": round(
-                (active_session.successful_verifications / max(active_session.total_attempts, 1)) * 100, 2),
+            "session_duration_minutes": duration_minutes,
+            "total_attempts": active_session.total_attempts or 0,
+            "successful_verifications": active_session.successful_verifications or 0,
+            "failed_attempts": active_session.failed_attempts or 0,
+            "duplicate_attempts": active_session.duplicate_attempts or 0,
+            "success_rate": success_rate,
             "recent_verifications": recent_list
         })
 
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        print(f"Session stats error: {e}")
+        import traceback
+        traceback.print_exc()
+
+        return jsonify({
+            "session_active": False,
+            "error": str(e),
+            "total_attempts": 0,
+            "successful_verifications": 0,
+            "failed_attempts": 0,
+            "duplicate_attempts": 0,
+            "success_rate": 0,
+            "recent_verifications": []
+        }), 200
 
 
 @app.route("/api/exam-attendance-report/<int:exam_id>")
