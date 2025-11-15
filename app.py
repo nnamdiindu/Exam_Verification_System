@@ -5,9 +5,10 @@ from typing import Optional, List
 from dotenv import load_dotenv
 from flask import Flask, render_template, request, jsonify, url_for, flash
 from flask_login import UserMixin, LoginManager, current_user, login_user, logout_user
+from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import Integer, String, ForeignKey, DateTime, Boolean, Numeric, LargeBinary, Date, Time, func, select, \
-    distinct
+    distinct, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from werkzeug.utils import redirect
 
@@ -26,105 +27,259 @@ class Base(DeclarativeBase):
 
 db = SQLAlchemy(model_class=Base)
 db.init_app(app)
+migrate = Migrate(app, db)
+
 
 class Student(db.Model):
     __tablename__ = "students"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    registration_number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    registration_number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
     last_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    email:Mapped[Optional[str]] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    email: Mapped[Optional[str]] = mapped_column(String(255))
     department: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc),
+                                                 onupdate=lambda: datetime.now(timezone.utc))
 
-    # relationships
-    fingerprints: Mapped[List["FingerprintTemplate"]] = relationship(back_populates="student",
-                                                      lazy="select", cascade="all, delete-orphan")
-    registrations: Mapped[List["ExamRegistration"]] = relationship(back_populates="student", lazy="select")
+    # Relationships
+    voiceprints: Mapped[List["VoiceprintTemplate"]] = relationship(
+        back_populates="student",
+        lazy="selectin",  # Changed from "select" for better performance
+        cascade="all, delete-orphan"
+    )
+    registrations: Mapped[List["ExamRegistration"]] = relationship(
+        back_populates="student",
+        lazy="select"
+    )
 
     @property
     def full_name(self):
         return f"{self.first_name} {self.last_name}"
 
     @property
-    def has_fingerprint(self):
-        return len(self.fingerprints) > 0
+    def has_voiceprint(self):
+        """Check if student has an active voiceprint enrolled"""
+        return any(vp.is_active for vp in self.voiceprints)
 
-class FingerprintTemplate(db.Model):
-    __tablename__ = "fingerprint_templates"
+    @property
+    def active_voiceprint(self):
+        """Get the most recent active voiceprint"""
+        active = [vp for vp in self.voiceprints if vp.is_active]
+        return active[-1] if active else None
+
+    def __repr__(self):
+        return f"<Student {self.registration_number}: {self.full_name}>"
+
+
+class VoiceprintTemplate(db.Model):
+    """Voice biometric template storage"""
+    __tablename__ = "voiceprint_templates"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    student_id: Mapped[int] = mapped_column(Integer, ForeignKey("students.id"), nullable=False)
+    student_id: Mapped[int] = mapped_column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+
+    # Voice template data (stored as JSON string)
     template_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    template_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    enrollment_date: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda : datetime.now(timezone.utc))
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    quality_score: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    template_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+
+    # Audio metadata
+    sample_rate: Mapped[int] = mapped_column(Integer, default=16000)
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=3)
+    audio_format: Mapped[str] = mapped_column(String(20), default="MFCC")
+
+    # Quality metrics
+    quality_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    pitch_mean: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 2))
+    confidence_level: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2))
+
+    # Status and timestamps
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    enrollment_date: Mapped[datetime] = mapped_column(DateTime, nullable=False,
+                                                      default=lambda: datetime.now(timezone.utc))
+    last_verified: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    verification_count: Mapped[int] = mapped_column(Integer, default=0)
 
     # Relationships
-    student: Mapped["Student"] = relationship(back_populates="fingerprints")
+    student: Mapped["Student"] = relationship(back_populates="voiceprints")
     verification_attempts: Mapped[List["VerificationAttempt"]] = relationship(
-        back_populates="matched_template"
+        back_populates="matched_template",
+        cascade="all, delete-orphan"
     )
+
+    def __repr__(self):
+        return f"<Voiceprint {self.id} - Student {self.student_id} - Quality: {self.quality_score}>"
+
 
 class Exam(db.Model):
     __tablename__ = "exams"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    exam_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    exam_code: Mapped[str] = mapped_column(String(20), nullable=False, unique=True, index=True)
     exam_title: Mapped[str] = mapped_column(String(255), nullable=False)
-    exam_date: Mapped[date] = mapped_column(Date, nullable=False)
+    exam_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[Optional[time]] = mapped_column(Time)
     venue: Mapped[Optional[str]] = mapped_column(String(255))
     duration_minutes: Mapped[int] = mapped_column(Integer, default=180)
-    status: Mapped[str] = mapped_column(String(20), default="scheduled")  # scheduled, active, completed
+    status: Mapped[str] = mapped_column(String(20), default="scheduled",
+                                        index=True)  # scheduled, active, completed, cancelled
+    max_capacity: Mapped[Optional[int]] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc),
+                                                 onupdate=lambda: datetime.now(timezone.utc))
 
     # Relationships
-    registrations: Mapped[List["ExamRegistration"]] = relationship(back_populates="exam", lazy="select")
-    verifications: Mapped[List["VerificationAttempt"]] = relationship(back_populates="exam", lazy="select")
+    registrations: Mapped[List["ExamRegistration"]] = relationship(
+        back_populates="exam",
+        lazy="select",
+        cascade="all, delete-orphan"
+    )
+    verifications: Mapped[List["VerificationAttempt"]] = relationship(
+        back_populates="exam",
+        lazy="select",
+        cascade="all, delete-orphan"
+    )
+    sessions: Mapped[List["VerificationSession"]] = relationship(
+        back_populates="exam",
+        cascade="all, delete-orphan"
+    )
+    attendance_records: Mapped[List["AttendanceRecord"]] = relationship(
+        back_populates="exam",
+        cascade="all, delete-orphan"
+    )
+
+    def __repr__(self):
+        return f"<Exam {self.exam_code}: {self.exam_title}>"
 
 
 class ExamRegistration(db.Model):
     __tablename__ = "exam_registrations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False)
-    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
     registration_date: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
-    seat_number: Mapped[str | None] = mapped_column(String(20))
+    seat_number: Mapped[Optional[str]] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="registered")  # registered, verified, absent
 
     # Relationships
     student: Mapped["Student"] = relationship(back_populates="registrations")
-    exam: Mapped[Exam] = relationship(back_populates="registrations")
+    exam: Mapped["Exam"] = relationship(back_populates="registrations")
+
+    def __repr__(self):
+        return f"<ExamRegistration Student:{self.student_id} Exam:{self.exam_id}>"
 
 
 class VerificationAttempt(db.Model):
+    """Record of each voice verification attempt"""
     __tablename__ = "verification_attempts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False)
-    student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), nullable=True)  # Null if failed
-    verification_timestamp: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    verification_status: Mapped[str] = mapped_column(String(20), nullable=False)  # success, failed
-    confidence_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    template_matched: Mapped[int | None] = mapped_column(ForeignKey("fingerprint_templates.id"))
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
+    student_id: Mapped[Optional[int]] = mapped_column(ForeignKey("students.id"), nullable=True, index=True)
+    template_matched: Mapped[Optional[int]] = mapped_column(ForeignKey("voiceprint_templates.id"), index=True)
+
+    # Verification details
+    verification_timestamp: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc),
+                                                             index=True)
+    verification_status: Mapped[str] = mapped_column(String(20),
+                                                     nullable=False)  # success, failed, duplicate, not_registered
+    confidence_score: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2))
+
+    # Additional info
+    attempt_number: Mapped[int] = mapped_column(Integer, default=1)
+    error_message: Mapped[Optional[str]] = mapped_column(Text)
 
     # Relationships
     exam: Mapped["Exam"] = relationship(back_populates="verifications")
-    student: Mapped[Optional["Student"]] = relationship()  # No back_populates since it's optional
-    matched_template: Mapped[Optional["FingerprintTemplate"]] = relationship(
-        back_populates="verification_attempts")
+    student: Mapped[Optional["Student"]] = relationship()
+    matched_template: Mapped[Optional["VoiceprintTemplate"]] = relationship(
+        back_populates="verification_attempts"
+    )
+
+    def __repr__(self):
+        return f"<VerificationAttempt {self.id} - {self.verification_status} - {self.confidence_score}%>"
 
 
-class User(UserMixin, db.Model):
+class AttendanceRecord(db.Model):
+    """Track confirmed student attendance after successful verification"""
+    __tablename__ = "attendance_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    verification_attempt_id: Mapped[int] = mapped_column(ForeignKey("verification_attempts.id"), nullable=False,
+                                                         unique=True)
+
+    check_in_time: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    seat_number: Mapped[Optional[str]] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="present")  # present, late, left_early
+
+    # Additional tracking
+    check_out_time: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+
+    # Relationships
+    exam: Mapped["Exam"] = relationship(back_populates="attendance_records")
+    student: Mapped["Student"] = relationship()
+    verification_attempt: Mapped["VerificationAttempt"] = relationship()
+
+    def __repr__(self):
+        return f"<Attendance Exam:{self.exam_id} Student:{self.student_id} - {self.status}>"
+
+
+class VerificationSession(db.Model):
+    """Track verification sessions for exams"""
+    __tablename__ = "verification_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), nullable=False, index=True)
+    operator_id: Mapped[int] = mapped_column(ForeignKey("user.id"), nullable=False)
+
+    # Session timing
+    session_start: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    session_end: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+
+    # Statistics
+    total_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    successful_verifications: Mapped[int] = mapped_column(Integer, default=0)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    duplicate_attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+    # Session notes
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+
+    # Relationships
+    exam: Mapped["Exam"] = relationship(back_populates="sessions")
+    operator: Mapped["User"] = relationship()
+
+    @property
+    def success_rate(self):
+        if self.total_attempts == 0:
+            return 0.0
+        return round((self.successful_verifications / self.total_attempts) * 100, 2)
+
+    def __repr__(self):
+        return f"<VerificationSession {self.id} - Exam:{self.exam_id} - Active:{self.is_active}>"
+
+
+class User(db.Model):
     __tablename__ = "user"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
-    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
     password: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), default="operator")  # admin, operator
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    last_login: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+    def __repr__(self):
+        return f"<User {self.email} - {self.role}>"
 
 
 @login_manager.user_loader
@@ -175,7 +330,7 @@ def dashboard():
         ).scalar(),
 
         'enrolled_fingerprints': db.session.execute(
-            select(func.count(distinct(FingerprintTemplate.student_id)))
+            select(func.count(distinct(VoiceprintTemplate.student_id)))
         ).scalar(),
 
         'total_exams': db.session.execute(
